@@ -474,7 +474,7 @@ func (p *cffParser) parseIndexLocations(dst []uint32, count, offSize int32) (ok 
 				p.err = errInvalidCFFTable
 				break
 			}
-		} else if loc <= prev { // Check that locations are increasing.
+		} else if loc < prev { // Check that locations are non-decreasing.
 			p.err = errInvalidCFFTable
 			break
 		}
