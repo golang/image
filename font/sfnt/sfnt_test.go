@@ -815,6 +815,131 @@ func testSegments(t *testing.T, filename string, wants [][]Segment) {
 	}
 }
 
+// TestPostScriptEmptyFontName tests parsing a CFF table whose Name INDEX holds
+// a FontName of 0 bytes. 5176.CFF.pdf section 5 "INDEX Data" gives an object's
+// length as the difference of consecutive offsets, which can be zero.
+func TestPostScriptEmptyFontName(t *testing.T) {
+	data, err := ioutil.ReadFile(filepath.FromSlash("../testdata/CFFTest.otf"))
+	if err != nil {
+		t.Fatalf("ReadFile: %v", err)
+	}
+	f0, err := Parse(data)
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	f1, err := Parse(emptyCFFFontName(t, data))
+	if err != nil {
+		t.Fatalf("Parse with an empty FontName: %v", err)
+	}
+
+	ppem := fixed.Int26_6(f0.UnitsPerEm())
+	var b0, b1 Buffer
+	for i := 0; i < f0.NumGlyphs(); i++ {
+		want, err := f0.LoadGlyph(&b0, GlyphIndex(i), ppem, nil)
+		if err != nil {
+			t.Fatalf("i=%d: LoadGlyph: %v", i, err)
+		}
+		got, err := f1.LoadGlyph(&b1, GlyphIndex(i), ppem, nil)
+		if err != nil {
+			t.Errorf("i=%d: LoadGlyph with an empty FontName: %v", i, err)
+			continue
+		}
+		if len(got) != len(want) {
+			t.Errorf("i=%d: got %d segments, want %d", i, len(got), len(want))
+			continue
+		}
+		for j := range got {
+			if got[j] != want[j] {
+				t.Errorf("i=%d: segment %d: got %v, want %v", i, j, got[j], want[j])
+				break
+			}
+		}
+	}
+}
+
+// emptyCFFFontName returns a copy of the OpenType/CFF font data with the
+// FontName in the CFF table's Name INDEX replaced by an empty name. The bytes
+// that the name took up are added to the last string of the String INDEX, so
+// that everything after the String INDEX keeps its offset from the start of
+// the CFF table.
+func emptyCFFFontName(t *testing.T, data []byte) []byte {
+	t.Helper()
+	be := func(b []byte) (x int) {
+		for _, c := range b {
+			x = x<<8 | int(c)
+		}
+		return x
+	}
+	putBE := func(b []byte, x int) {
+		for i := len(b) - 1; i >= 0; i-- {
+			b[i], x = byte(x), x>>8
+		}
+	}
+
+	numTables := be(data[4:6])
+	cffOffset, cffLength := -1, 0
+	for i := 0; i < numTables; i++ {
+		rec := data[12+16*i:]
+		if string(rec[:4]) == "CFF " {
+			cffOffset, cffLength = be(rec[8:12]), be(rec[12:16])
+		}
+	}
+	if cffOffset < 0 {
+		t.Fatal("no CFF table")
+	}
+	cff := data[cffOffset : cffOffset+cffLength]
+
+	// indexEnd returns the offset just past the INDEX that starts at p.
+	indexEnd := func(p int) int {
+		count := be(cff[p : p+2])
+		if count == 0 {
+			return p + 2
+		}
+		offSize := int(cff[p+2])
+		last := p + 3 + count*offSize
+		return last + offSize - 1 + be(cff[last:last+offSize])
+	}
+
+	// Parse the Name INDEX, which has one entry.
+	nameIndex := int(cff[2]) // The header size.
+	if be(cff[nameIndex:nameIndex+2]) != 1 {
+		t.Fatal("Name INDEX count is not 1")
+	}
+	offSize := int(cff[nameIndex+2])
+	nameData := nameIndex + 3 + 2*offSize
+	nameLen := indexEnd(nameIndex) - nameData
+	topDictIndex := nameData + nameLen
+	stringIndex := indexEnd(topDictIndex)
+	if be(cff[stringIndex:stringIndex+2]) == 0 {
+		t.Fatal("String INDEX is empty")
+	}
+
+	var newCFF []byte
+	// The header and the Name INDEX up to its last offset, which becomes 1.
+	newCFF = append(newCFF, cff[:nameData-offSize]...)
+	lastNameOffset := make([]byte, offSize)
+	putBE(lastNameOffset, 1)
+	newCFF = append(newCFF, lastNameOffset...)
+	// The Top DICT INDEX and the String INDEX, with the last string's end
+	// offset moved by nameLen.
+	stringEnd := indexEnd(stringIndex)
+	s := len(newCFF) + (stringIndex - topDictIndex)
+	newCFF = append(newCFF, cff[topDictIndex:stringEnd]...)
+	strCount, strOffSize := be(cff[stringIndex:stringIndex+2]), int(cff[stringIndex+2])
+	last := newCFF[s+3+strCount*strOffSize : s+3+(strCount+1)*strOffSize]
+	putBE(last, be(last)+nameLen)
+	newCFF = append(newCFF, make([]byte, nameLen)...)
+	// Everything after the String INDEX.
+	newCFF = append(newCFF, cff[stringEnd:]...)
+	if len(newCFF) != len(cff) {
+		t.Fatalf("new CFF table length: got %d, want %d", len(newCFF), len(cff))
+	}
+
+	ret := append([]byte(nil), data...)
+	copy(ret[cffOffset:], newCFF)
+	return ret
+}
+
 func TestPPEM(t *testing.T) {
 	data, err := ioutil.ReadFile(filepath.FromSlash("../testdata/glyfTest.ttf"))
 	if err != nil {
