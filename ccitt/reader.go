@@ -31,6 +31,7 @@ var (
 	errMissingEOL              = errors.New("ccitt: missing End-of-Line")
 	errRunLengthOverflowsWidth = errors.New("ccitt: run length overflows width")
 	errRunLengthTooLong        = errors.New("ccitt: run length too long")
+	errTooManyChanges          = errors.New("ccitt: too many changing elements")
 	errUnsupportedMode         = errors.New("ccitt: unsupported mode")
 	errUnsupportedSubFormat    = errors.New("ccitt: unsupported sub-format")
 	errUnsupportedWidth        = errors.New("ccitt: unsupported width")
@@ -289,6 +290,20 @@ type reader struct {
 	curr []byte
 	prev []byte
 
+	// currChanges and prevChanges hold the changing elements of the current
+	// and previous rows: the x positions at which each run ends and the pen
+	// color flips. Even indexes end white runs and odd indexes end black runs.
+	//
+	// The 2D modes find b1 and b2 in prevChanges rather than by scanning the
+	// pixels in prev, because a zero-length run is a changing element that
+	// leaves no trace in the pixels. Encoders can emit such runs (for example,
+	// a horizontal mode code with two zero-length runs) and other decoders,
+	// such as libtiff, take them into account.
+	//
+	// prevChanges is empty when processing the first row.
+	currChanges []int
+	prevChanges []int
+
 	// ri is the read index. curr[:ri] are those bytes of curr that have been
 	// passed along via the Read method.
 	//
@@ -409,6 +424,7 @@ func (z *reader) Read(p []byte) (int, error) {
 		// Prepare to decode the next row, if necessary.
 		if z.ri == len(z.curr) {
 			z.ri, z.curr, z.prev = 0, z.prev, z.curr
+			z.currChanges, z.prevChanges = z.prevChanges, z.currChanges
 			z.atStartOfRow = true
 		}
 	}
@@ -499,6 +515,7 @@ func (z *reader) decodeRow(finalRow bool) error {
 	z.wi = 0
 	z.atStartOfRow = true
 	z.penColorIsWhite = true
+	z.currChanges = z.currChanges[:0]
 
 	if z.align {
 		z.br.alignToByteBoundary()
@@ -575,8 +592,19 @@ func (z *reader) decodeRun() error {
 		dst[i] = penColor
 	}
 	z.wi += total
-	z.penColorIsWhite = !z.penColorIsWhite
+	return z.flipPenColor()
+}
 
+// flipPenColor records a changing element at z.wi and flips the pen color.
+func (z *reader) flipPenColor() error {
+	// A row has at most len(z.curr) changing elements, plus zero-length runs.
+	// Limit the latter, so that a long run of zero-length codes cannot grow
+	// currChanges without bound.
+	if len(z.currChanges) > 2*(len(z.curr)+1) {
+		return errTooManyChanges
+	}
+	z.currChanges = append(z.currChanges, z.wi)
+	z.penColorIsWhite = !z.penColorIsWhite
 	return nil
 }
 
@@ -623,48 +651,35 @@ const (
 
 // findB finds either the b1 or b2 value.
 func (z *reader) findB(whichB bool) int {
-	// The initial row is a special case. The previous row is implicitly all
-	// white, so that there are no changing pixel elements. We return b1 or b2
-	// to be at the end of the row.
-	if len(z.prev) != len(z.curr) {
-		return len(z.curr)
+	// b1 is the first changing element on the previous row to the right of a0
+	// whose color is opposite to the pen color. Those are the ends of runs of
+	// the pen color: the even indexes of prevChanges when the pen is white and
+	// the odd indexes when it is black.
+	i := 0
+	if !z.penColorIsWhite {
+		i = 1
 	}
 
-	i := z.wi
-
-	if z.atStartOfRow {
-		// a0 is implicitly at -1, on a white pixel. b1 is the first black
-		// pixel in the previous row. b2 is the first white pixel after that.
-		for ; (i < len(z.prev)) && (z.prev[i] == 0xFF); i++ {
+	// At the start of the row, a0 is implicitly at -1, on a white pixel, so b1
+	// may be at 0. Otherwise, skip past the changing elements at or to the
+	// left of a0.
+	if !z.atStartOfRow {
+		for ; (i < len(z.prevChanges)) && (z.prevChanges[i] <= z.wi); i += 2 {
 		}
-		if whichB == findB2 {
-			for ; (i < len(z.prev)) && (z.prev[i] == 0x00); i++ {
-			}
-		}
-		return i
 	}
 
-	// As per figure 1 above, assume that the current pen color is white.
-	// First, walk past every contiguous black pixel in prev, starting at a0.
-	oppositeColor := ^z.penColor()
-	for ; (i < len(z.prev)) && (z.prev[i] == oppositeColor); i++ {
-	}
-
-	// Then walk past every contiguous white pixel.
-	penColor := ^oppositeColor
-	for ; (i < len(z.prev)) && (z.prev[i] == penColor); i++ {
-	}
-
-	// We're now at a black pixel (or at the end of the row). That's b1.
+	// b2 is the next changing element after b1.
 	if whichB == findB2 {
-		// If we're looking for b2, walk past every contiguous black pixel
-		// again.
-		oppositeColor := ^penColor
-		for ; (i < len(z.prev)) && (z.prev[i] == oppositeColor); i++ {
-		}
+		i++
 	}
 
-	return i
+	// The row above the first row is implicitly all white, with no changing
+	// elements. Past the last changing element, b1 and b2 are at the end of
+	// the row.
+	if i < len(z.prevChanges) {
+		return min(z.prevChanges[i], len(z.curr))
+	}
+	return len(z.curr)
 }
 
 type readerMode struct {
@@ -720,8 +735,7 @@ func readerModeV(z *reader, arg int) error {
 		dst[i] = penColor
 	}
 	z.wi = a1
-	z.penColorIsWhite = !z.penColorIsWhite
-	return nil
+	return z.flipPenColor()
 }
 
 func readerModeExt(z *reader, arg int) error {
@@ -759,7 +773,7 @@ func DecodeIntoGray(dst *image.Gray, r io.Reader, order Order, sf SubFormat, opt
 		if err := z.decodeRow(y+1 == bounds.Max.Y); err != nil {
 			return err
 		}
-		z.curr, z.prev = nil, z.curr
+		z.currChanges, z.prevChanges = z.prevChanges, z.currChanges
 	}
 
 	if err := z.finishDecode(false); err != nil {

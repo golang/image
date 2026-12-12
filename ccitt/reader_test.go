@@ -420,6 +420,69 @@ func TestRead(t *testing.T) {
 	}
 }
 
+// packBits packs a string of '0' and '1' characters, ignoring spaces, MSB
+// first, padding the final byte with 0 bits.
+func packBits(s string) []byte {
+	var dst []byte
+	n := 0
+	for _, c := range s {
+		if c == ' ' {
+			continue
+		}
+		if n%8 == 0 {
+			dst = append(dst, 0)
+		}
+		if c == '1' {
+			dst[len(dst)-1] |= 0x80 >> (n % 8)
+		}
+		n++
+	}
+	return dst
+}
+
+// TestZeroLengthRuns tests that zero-length runs count as changing elements
+// when finding b1 and b2 on the previous row. libtiff's testfax4.tiff relies
+// on this (golang/go#84011).
+func TestZeroLengthRuns(t *testing.T) {
+	const width, height = 8, 3
+	src := packBits("" +
+		// Row 0: H(white 2, black 3), V0. The pixels are WWBBBWWW.
+		"001 0111 10 1 " +
+		// Row 1: H(white 0, black 0), H(white 2, black 3), V0. The pixels are
+		// also WWBBBWWW, but the row starts with two zero-length runs.
+		"001 00110101 0000110111 001 0111 10 1 " +
+		// Row 2: Pass, H(white 2, black 3), V0. b2 is the end of the
+		// zero-length black run at 0, so the pixels are again WWBBBWWW.
+		"0001 001 0111 10 1 " +
+		// EOFB.
+		"000000000001 000000000001")
+	const wantRow = 0b1100_0111
+
+	got, err := io.ReadAll(NewReader(bytes.NewReader(src), MSB, Group4, width, height, nil))
+	if err != nil {
+		t.Fatalf("NewReader: %v", err)
+	}
+	if want := bytes.Repeat([]byte{wantRow}, height); !bytes.Equal(got, want) {
+		t.Fatalf("NewReader:\ngot  %08b\nwant %08b", got, want)
+	}
+
+	m := image.NewGray(image.Rect(0, 0, width, height))
+	if err := DecodeIntoGray(m, bytes.NewReader(src), MSB, Group4, nil); err != nil {
+		t.Fatalf("DecodeIntoGray: %v", err)
+	}
+	for y := 0; y < height; y++ {
+		for x := 0; x < width; x++ {
+			want := uint8(0x00)
+			if wantRow&(0x80>>x) != 0 {
+				want = 0xFF
+			}
+			if got := m.GrayAt(x, y).Y; got != want {
+				t.Fatalf("DecodeIntoGray: pixel (%d, %d): got %#02x, want %#02x", x, y, got, want)
+			}
+		}
+	}
+}
+
 func TestDecodeIntoGray(t *testing.T) {
 	for _, tt := range []struct {
 		fileName string
