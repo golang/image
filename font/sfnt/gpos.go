@@ -5,6 +5,7 @@
 package sfnt
 
 import (
+	"math/bits"
 	"sort"
 )
 
@@ -80,12 +81,14 @@ lookupTables:
 		tableOffset := int(f.gpos.offset) + int(lookupListOffset) + int(u16(buf[2+n*2:]))
 
 		// LookupTable: lookupType, lookupFlag, subTableCount, []subtableOffsets, markFilteringSet
+		//
+		// The lookupFlag bits, including useMarkFilteringSet (0x0010), only
+		// select the glyphs that a shaper skips over between the two glyphs
+		// of a pair. Kern is given two adjacent glyphs, so they are ignored.
 		buf, numSubTables, err := f.src.varLenView(buf, tableOffset, 8, 4, 2)
 		if err != nil {
 			return buf, nil, err
 		}
-
-		flags := u16(buf[2:])
 
 		subTableOffsets := make([]int, numSubTables)
 		for i := 0; i < int(numSubTables); i++ {
@@ -111,11 +114,6 @@ lookupTables:
 				subTableOffsets[i] += int(u32(buf[4:]))
 			}
 		default: // other types are not supported
-			continue
-		}
-
-		if flags&0x0010 > 0 {
-			// useMarkFilteringSet enabled, skip as it is not supported
 			continue
 		}
 
@@ -165,9 +163,8 @@ func (f *Font) parsePairPosFormat1(buf []byte, offset int, lookupIndex indexLook
 	if err != nil {
 		return buf, nil, err
 	}
-	// check valueFormat1 and valueFormat2 flags
-	if u16(buf[4:]) != 0x04 || u16(buf[6:]) != 0x00 {
-		// we only support kerning with X_ADVANCE for first glyph
+	recordSize, ok := pairPosValueRecordsSize(u16(buf[4:]), u16(buf[6:]))
+	if !ok {
 		return buf, nil, nil
 	}
 
@@ -190,9 +187,9 @@ func (f *Font) parsePairPosFormat1(buf []byte, offset int, lookupIndex indexLook
 	}
 
 	pairValueCount := int(u16(buf))
-	// Each PairSet contains the secondGlyph (u16) and one or more value records (all u16).
-	// We only support lookup tables with one value record (X_ADVANCE, see valueFormat1/2 above).
-	lastPairSetLength := 2 + pairValueCount*4
+	// Each PairValueRecord contains the secondGlyph (u16) and the value
+	// records for both glyphs.
+	lastPairSetLength := 2 + pairValueCount*(2+recordSize)
 
 	length := lastPairSetOffset + lastPairSetLength
 	buf, err = f.src.view(buf, offset, length)
@@ -200,7 +197,7 @@ func (f *Font) parsePairPosFormat1(buf []byte, offset int, lookupIndex indexLook
 		return buf, nil, err
 	}
 
-	kern := makeCachedPairPosGlyph(lookupIndex, nPairs, buf)
+	kern := makeCachedPairPosGlyph(lookupIndex, nPairs, 2+recordSize, buf)
 	return buf, kern, nil
 }
 
@@ -214,9 +211,8 @@ func (f *Font) parsePairPosFormat2(buf []byte, offset int, lookupIndex indexLook
 	if err != nil {
 		return buf, nil, err
 	}
-	// check valueFormat1 and valueFormat2 flags
-	if u16(buf[4:]) != 0x04 || u16(buf[6:]) != 0x00 {
-		// we only support kerning with X_ADVANCE for first glyph
+	recordSize, ok := pairPosValueRecordsSize(u16(buf[4:]), u16(buf[6:]))
+	if !ok {
 		return buf, nil, nil
 	}
 	numClass1 := int(u16(buf[12:]))
@@ -233,7 +229,7 @@ func (f *Font) parsePairPosFormat2(buf []byte, offset int, lookupIndex indexLook
 		return buf, nil, err
 	}
 
-	buf, err = f.src.view(buf, offset+16, numClass1*numClass2*2)
+	buf, err = f.src.view(buf, offset+16, numClass1*numClass2*recordSize)
 	if err != nil {
 		return buf, nil, err
 	}
@@ -241,12 +237,28 @@ func (f *Font) parsePairPosFormat2(buf []byte, offset int, lookupIndex indexLook
 		lookupIndex,
 		numClass1,
 		numClass2,
+		recordSize,
 		cdef1,
 		cdef2,
 		buf,
 	)
 
 	return buf, kern, nil
+}
+
+// pairPosValueRecordsSize returns the size in bytes of the two value records
+// of a pair, given the valueFormat1 and valueFormat2 of a PairPos subtable.
+// It returns false for formats that Kern does not support: the first record
+// must have an X_ADVANCE (0x0004) and no other position adjustment, and the
+// second record no position adjustment. Device or VariationIndex table offsets
+// (0x0010 to 0x0080) are allowed, as they only refine X_ADVANCE for a size or
+// font variation, so X_ADVANCE alone is the kerning value. X_ADVANCE is then
+// the first field of the first record.
+func pairPosValueRecordsSize(valueFormat1, valueFormat2 uint16) (int, bool) {
+	if valueFormat1&0xff0f != 0x0004 || valueFormat2&0xff0f != 0 {
+		return 0, false
+	}
+	return 2 * (bits.OnesCount16(valueFormat1) + bits.OnesCount16(valueFormat2)), true
 }
 
 // parseGPOSScriptFeatures returns all indices of features in FeatureTable that
@@ -330,7 +342,9 @@ func (f *Font) parseGPOSFeaturesLookup(buf []byte, offset int, featureIdxs []int
 	return buf, lookupIdx, nil
 }
 
-func makeCachedPairPosGlyph(cov indexLookupFunc, num int, buf []byte) kernFunc {
+// makeCachedPairPosGlyph returns a kernFunc for a PairPos format 1 subtable,
+// whose PairValueRecords are recordSize bytes long.
+func makeCachedPairPosGlyph(cov indexLookupFunc, num, recordSize int, buf []byte) kernFunc {
 	glyphs := make([]byte, len(buf))
 	copy(glyphs, buf)
 	return func(a, b GlyphIndex) (int16, error) {
@@ -348,12 +362,13 @@ func makeCachedPairPosGlyph(cov indexLookupFunc, num int, buf []byte) kernFunc {
 
 		count := int(u16(glyphs[offset:]))
 		for i := 0; i < count; i++ {
-			if offset+2+i*4+4 > len(glyphs) {
+			rec := offset + 2 + i*recordSize
+			if rec+recordSize > len(glyphs) {
 				return 0, errInvalidGPOSTable
 			}
-			secondGlyphIndex := GlyphIndex(int(u16(glyphs[offset+2+i*4:])))
+			secondGlyphIndex := GlyphIndex(int(u16(glyphs[rec:])))
 			if secondGlyphIndex == b {
-				return int16(u16(glyphs[offset+2+i*4+2:])), nil
+				return int16(u16(glyphs[rec+2:])), nil
 			}
 			if secondGlyphIndex > b {
 				return 0, ErrNotFound
@@ -364,7 +379,9 @@ func makeCachedPairPosGlyph(cov indexLookupFunc, num int, buf []byte) kernFunc {
 	}
 }
 
-func makeCachedPairPosClass(cov indexLookupFunc, num1, num2 int, cdef1, cdef2 classLookupFunc, buf []byte) kernFunc {
+// makeCachedPairPosClass returns a kernFunc for a PairPos format 2 subtable,
+// whose Class2Records are recordSize bytes long.
+func makeCachedPairPosClass(cov indexLookupFunc, num1, num2, recordSize int, cdef1, cdef2 classLookupFunc, buf []byte) kernFunc {
 	glyphs := make([]byte, len(buf))
 	copy(glyphs, buf)
 	return func(a, b GlyphIndex) (int16, error) {
@@ -378,7 +395,7 @@ func makeCachedPairPosClass(cov indexLookupFunc, num1, num2 int, cdef1, cdef2 cl
 		if idxa < 0 || idxa >= num1 || idxb < 0 || idxb >= num2 {
 			return 0, errInvalidGPOSTable
 		}
-		return int16(u16(glyphs[(idxb+idxa*num2)*2:])), nil
+		return int16(u16(glyphs[(idxb+idxa*num2)*recordSize:])), nil
 	}
 }
 
