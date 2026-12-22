@@ -16,6 +16,13 @@ import (
 )
 
 func makeFontWithGPOSSubtable(subtableData []byte) ([]byte, error) {
+	return makeFontWithGPOSLookup(0, subtableData)
+}
+
+// makeFontWithGPOSLookup returns goregular with a GPOS table that has one
+// PairPos lookup, for the kern feature, with the given lookupFlag and one
+// subtable.
+func makeFontWithGPOSLookup(lookupFlag uint16, subtableData []byte) ([]byte, error) {
 	gposHeader := []byte{
 		// GPOS Header
 		0x00, 0x01, 0x00, 0x00, // Version 1.0
@@ -57,6 +64,13 @@ func makeFontWithGPOSSubtable(subtableData []byte) ([]byte, error) {
 		0x00, 0x00, // lookupFlag = 0
 		0x00, 0x01, // subTableCount = 1
 		0x00, 0x08, // subTableOffsets[0] = 8 (points to Subtable at 56)
+	}
+	binary.BigEndian.PutUint16(gposHeader[50:], lookupFlag)
+	if lookupFlag&0x0010 != 0 {
+		// The lookup table ends with a markFilteringSet index, so the
+		// subtable starts 2 bytes later.
+		gposHeader[55] += 2
+		gposHeader = append(gposHeader, 0x00, 0x00) // markFilteringSet = 0
 	}
 
 	gposData := append(gposHeader, subtableData...)
@@ -187,6 +201,106 @@ func TestGPOSFormatErrors(t *testing.T) {
 		_, err = f.Kern(nil, 0, 0, fixed.I(20), font.HintingNone)
 		if err == nil {
 			t.Fatalf("f.Kern(nil, 0, 0, fixed.I(20), font.HintingNone): succeeded, want error")
+		}
+	}
+}
+
+func TestGPOSKernValueFormats(t *testing.T) {
+	// Glyphs 36 and 57 are 'A' and 'V' in goregular.
+	const a, v = 36, 57
+	pairPosFormat1 := func(valueFormat1 uint16, record []byte) []byte {
+		b := []byte{
+			0x00, 0x01, // posFormat = 1
+			0x00, 0x0c, // coverageOffset = 12
+			0x00, 0x00, // valueFormat1, set below
+			0x00, 0x00, // valueFormat2 = 0
+			0x00, 0x01, // pairSetCount = 1
+			0x00, 0x12, // pairSetOffsets[0] = 18
+			// Offset 12: Coverage (format 1, count 1, glyph 'A')
+			0x00, 0x01, // format = 1
+			0x00, 0x01, // glyphCount = 1
+			0x00, a, // glyphArray[0] = 'A'
+			// Offset 18: PairSet
+			0x00, 0x01, // pairValueCount = 1
+			0x00, v, // secondGlyph = 'V'
+		}
+		binary.BigEndian.PutUint16(b[4:], valueFormat1)
+		return append(b, record...)
+	}
+	pairPosFormat2 := func(valueFormat1 uint16, record []byte) []byte {
+		b := []byte{
+			0x00, 0x02, // posFormat = 2
+			0x00, 0x00, // coverageOffset, set below
+			0x00, 0x00, // valueFormat1, set below
+			0x00, 0x00, // valueFormat2 = 0
+			0x00, 0x00, // classDef1Offset, set below
+			0x00, 0x00, // classDef2Offset, set below
+			0x00, 0x01, // class1Count = 1
+			0x00, 0x02, // class2Count = 2
+		}
+		binary.BigEndian.PutUint16(b[4:], valueFormat1)
+		// class1Records[0]: class2Records for class 0 (no kerning) and class 1.
+		for range record {
+			b = append(b, 0x00)
+		}
+		b = append(b, record...)
+		binary.BigEndian.PutUint16(b[2:], uint16(len(b)))
+		b = append(b,
+			0x00, 0x01, // Coverage format = 1
+			0x00, 0x01, // glyphCount = 1
+			0x00, a, // glyphArray[0] = 'A'
+		)
+		binary.BigEndian.PutUint16(b[8:], uint16(len(b)))
+		b = append(b,
+			0x00, 0x01, // ClassDef1 format = 1
+			0x00, a, // startGlyph = 'A'
+			0x00, 0x01, // glyphCount = 1
+			0x00, 0x00, // classValueArray[0] = 0
+		)
+		binary.BigEndian.PutUint16(b[10:], uint16(len(b)))
+		b = append(b,
+			0x00, 0x01, // ClassDef2 format = 1
+			0x00, v, // startGlyph = 'V'
+			0x00, 0x01, // glyphCount = 1
+			0x00, 0x01, // classValueArray[0] = 1
+		)
+		return b
+	}
+
+	xAdvance := []byte{0xff, 0x9c}                           // -100
+	xAdvanceDevice := []byte{0xff, 0x9c, 0x00, 0x00}         // -100, XAdvDevice offset 0
+	allDevices := []byte{0xff, 0x9c, 0, 0, 0, 0, 0, 0, 0, 0} // -100, 4 device offsets
+
+	for _, test := range []struct {
+		desc       string
+		lookupFlag uint16
+		subtable   []byte
+	}{
+		{"format 1", 0, pairPosFormat1(0x0004, xAdvance)},
+		{"format 2", 0, pairPosFormat2(0x0004, xAdvance)},
+		{"format 1, mark filtering set", 0x0010, pairPosFormat1(0x0004, xAdvance)},
+		{"format 2, mark filtering set", 0x0010, pairPosFormat2(0x0004, xAdvance)},
+		{"format 1, XAdvDevice", 0, pairPosFormat1(0x0044, xAdvanceDevice)},
+		{"format 2, XAdvDevice", 0, pairPosFormat2(0x0044, xAdvanceDevice)},
+		{"format 1, all device offsets", 0, pairPosFormat1(0x00f4, allDevices)},
+		{"format 2, all device offsets", 0, pairPosFormat2(0x00f4, allDevices)},
+	} {
+		fontData, err := makeFontWithGPOSLookup(test.lookupFlag, test.subtable)
+		if err != nil {
+			t.Fatalf("%s: failed to construct font: %v", test.desc, err)
+		}
+		f, err := sfnt.Parse(fontData)
+		if err != nil {
+			t.Fatalf("%s: failed to parse font: %v", test.desc, err)
+		}
+		ppem := fixed.Int26_6(f.UnitsPerEm()) << 6
+		got, err := f.Kern(nil, a, v, ppem, font.HintingNone)
+		if err != nil {
+			t.Errorf("%s: Kern: %v", test.desc, err)
+			continue
+		}
+		if want := fixed.I(-100); got != want {
+			t.Errorf("%s: Kern = %v, want %v", test.desc, got, want)
 		}
 	}
 }
