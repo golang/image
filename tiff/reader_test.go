@@ -849,3 +849,31 @@ func TestTiledPadding(t *testing.T) {
 		})
 	}
 }
+
+func TestPaletted16Bit(t *testing.T) {
+	// A 1x1 16-bit paletted TIFF with a 2-color palette and an out-of-range
+	// pixel value of 256 (0x0100). Previously, 16-bit paletted images were
+	// accepted and uint8(v) truncated 256 to 0 before checking against the
+	// palette length, silently bypassing errInvalidColorIndex.
+	enc := binary.BigEndian
+	data := newTIFF(enc)
+	pixOff := uint32(len(data))
+	data = append(data, 0x01, 0x00) // pixel value 256 (0x0100)
+	data = appendIFD(data, enc, map[uint16]any{
+		tImageWidth:                uint32(1),
+		tImageLength:               uint32(1),
+		tBitsPerSample:             uint16(16),
+		tCompression:               uint16(cNone),
+		tPhotometricInterpretation: uint16(pPaletted),
+		tStripOffsets:              []uint32{pixOff},
+		tStripByteCounts:           []uint32{2},
+		tColorMap:                  []uint16{0, 0xffff, 0, 0xffff, 0, 0xffff},
+	})
+
+	if _, err := DecodeConfig(bytes.NewReader(data)); err == nil {
+		t.Error("DecodeConfig with 16-bit paletted TIFF: got nil error, want non-nil")
+	}
+	if _, err := Decode(bytes.NewReader(data)); err == nil {
+		t.Error("Decode with 16-bit paletted TIFF (index 256): got nil error, want non-nil")
+	}
+}

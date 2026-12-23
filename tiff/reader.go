@@ -404,11 +404,10 @@ func (d *decoder) decode(dst image.Image, xmin, ymin, xmax, ymax int) error {
 				if !ok {
 					return errNoPixels
 				}
-				idx := uint8(v)
-				if int(idx) >= pLen {
+				if v >= uint32(pLen) {
 					return errInvalidColorIndex
 				}
-				img.SetColorIndex(x, y, idx)
+				img.SetColorIndex(x, y, uint8(v))
 			}
 		}
 	case mRGB:
@@ -649,6 +648,9 @@ func newDecoder(r io.Reader) (*decoder, error) {
 			return nil, FormatError("wrong number of samples for RGB")
 		}
 	case pPaletted:
+		if d.bpp > 8 {
+			return nil, UnsupportedError(fmt.Sprintf("BitsPerSample of %v for paletted image", d.bpp))
+		}
 		d.mode = mPaletted
 		d.config.ColorModel = color.Palette(d.palette)
 	case pWhiteIsZero:
