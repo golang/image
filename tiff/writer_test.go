@@ -104,3 +104,24 @@ func BenchmarkEncodeGray(b *testing.B)     { benchmarkEncode(b, "video-001-gray.
 func BenchmarkEncodeGray16(b *testing.B)   { benchmarkEncode(b, "video-001-gray-16bit.tiff", 2) }
 func BenchmarkEncodeRGBA(b *testing.B)     { benchmarkEncode(b, "video-001.tiff", 4) }
 func BenchmarkEncodeRGBA64(b *testing.B)   { benchmarkEncode(b, "video-001-16bit.tiff", 8) }
+
+// TestEncodeLargeDimensions tests that dimensions which do not fit in
+// 16 bits survive a round trip.
+func TestEncodeLargeDimensions(t *testing.T) {
+	for _, size := range []image.Point{{70000, 1}, {1, 70000}} {
+		for _, c := range []CompressionType{Uncompressed, Deflate} {
+			var buf bytes.Buffer
+			m := image.NewGray(image.Rectangle{Max: size})
+			if err := Encode(&buf, m, &Options{Compression: c}); err != nil {
+				t.Fatalf("size %v, compression %d: Encode: %v", size, c, err)
+			}
+			got, err := Decode(&buf)
+			if err != nil {
+				t.Fatalf("size %v, compression %d: Decode: %v", size, c, err)
+			}
+			if got.Bounds().Size() != size {
+				t.Errorf("size %v, compression %d: decoded size %v", size, c, got.Bounds().Size())
+			}
+		}
+	}
+}
