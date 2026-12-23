@@ -212,11 +212,11 @@ func writePix(w io.Writer, pix []byte, nrows, length, stride int) error {
 		_, err := w.Write(pix[:nrows*length])
 		return err
 	}
-	for ; nrows > 0; nrows-- {
-		if _, err := w.Write(pix[:length]); err != nil {
+	for y := 0; y < nrows; y++ {
+		off := y * stride
+		if _, err := w.Write(pix[off : off+length]); err != nil {
 			return err
 		}
-		pix = pix[stride:]
 	}
 	return nil
 }

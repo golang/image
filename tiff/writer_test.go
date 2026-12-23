@@ -7,6 +7,7 @@ package tiff
 import (
 	"bytes"
 	"image"
+	"image/color"
 	"io/ioutil"
 	"os"
 	"testing"
@@ -73,6 +74,93 @@ func TestRoundtrip2(t *testing.T) {
 		t.Fatal(err)
 	}
 	compare(t, m0, m1)
+}
+
+func TestEncodeSubImage(t *testing.T) {
+	parent := image.Rect(0, 0, 10, 10)
+	subRect := image.Rect(2, 3, 8, 10) // touches bottom edge with dx*bpp < stride
+
+	pal := color.Palette{
+		color.RGBA{0, 0, 0, 0xff},
+		color.RGBA{0xff, 0, 0, 0xff},
+		color.RGBA{0, 0xff, 0, 0xff},
+		color.RGBA{0, 0, 0xff, 0xff},
+	}
+
+	makeImages := []struct {
+		name string
+		img  image.Image
+	}{
+		{"RGBA", func() image.Image {
+			m := image.NewRGBA(parent)
+			for i := range m.Pix {
+				m.Pix[i] = byte(i)
+			}
+			return m.SubImage(subRect)
+		}()},
+		{"NRGBA", func() image.Image {
+			m := image.NewNRGBA(parent)
+			for i := range m.Pix {
+				m.Pix[i] = byte(i)
+			}
+			return m.SubImage(subRect)
+		}()},
+		{"Gray", func() image.Image {
+			m := image.NewGray(parent)
+			for i := range m.Pix {
+				m.Pix[i] = byte(i)
+			}
+			return m.SubImage(subRect)
+		}()},
+		{"Paletted", func() image.Image {
+			m := image.NewPaletted(parent, pal)
+			for i := range m.Pix {
+				m.Pix[i] = byte(i % len(pal))
+			}
+			return m.SubImage(subRect)
+		}()},
+		{"Gray16", func() image.Image {
+			m := image.NewGray16(parent)
+			for i := range m.Pix {
+				m.Pix[i] = byte(i)
+			}
+			return m.SubImage(subRect)
+		}()},
+		{"RGBA64", func() image.Image {
+			m := image.NewRGBA64(parent)
+			for i := range m.Pix {
+				m.Pix[i] = byte(i)
+			}
+			return m.SubImage(subRect)
+		}()},
+		{"NRGBA64", func() image.Image {
+			m := image.NewNRGBA64(parent)
+			for i := range m.Pix {
+				m.Pix[i] = byte(i)
+			}
+			return m.SubImage(subRect)
+		}()},
+	}
+
+	for _, tc := range makeImages {
+		for _, opt := range []*Options{nil, {Compression: Deflate}} {
+			name := tc.name
+			if opt != nil {
+				name += "/Deflate"
+			}
+			t.Run(name, func(t *testing.T) {
+				var out bytes.Buffer
+				if err := Encode(&out, tc.img, opt); err != nil {
+					t.Fatalf("Encode: %v", err)
+				}
+				got, err := Decode(bytes.NewReader(out.Bytes()))
+				if err != nil {
+					t.Fatalf("Decode: %v", err)
+				}
+				compare(t, tc.img, got)
+			})
+		}
+	}
 }
 
 func TestUnsupported(t *testing.T) {
