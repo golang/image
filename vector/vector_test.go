@@ -140,6 +140,138 @@ func TestRasterizeWideAlmostHorizontalLines(t *testing.T) {
 	}
 }
 
+func TestRasterizeExtremeOutOfBounds(t *testing.T) {
+	t.Run("WideFixedDivideByZeroAndOverflow", func(t *testing.T) {
+		var z Rasterizer
+		for _, x := range []float32{1 << 20, 1 << 21, 1 << 22, 1 << 25, 1e20, 1e35} {
+			z.Reset(8, 8)
+			z.MoveTo(-x, 3)
+			z.LineTo(+x, 4)
+			z.LineTo(+x, 6)
+			z.LineTo(-x, 6)
+			z.ClosePath()
+
+			dst := image.NewAlpha(z.Bounds())
+			z.Draw(dst, dst.Bounds(), image.Opaque, image.Point{})
+
+			if err := checkCornersCenter(dst); err != nil {
+				t.Errorf("x=%g: %v", x, err)
+			}
+		}
+	})
+
+	t.Run("AsymmetricDivideByZero", func(t *testing.T) {
+		z := NewRasterizer(16, 16)
+		z.MoveTo(0, 0)
+		z.LineTo(4194304, 1)
+		z.LineTo(4194304, 16)
+		z.LineTo(0, 16)
+		z.ClosePath()
+
+		dst := image.NewAlpha(z.Bounds())
+		z.Draw(dst, dst.Bounds(), image.Opaque, image.Point{})
+	})
+
+	t.Run("LargeYRangeFixedAndFloating", func(t *testing.T) {
+		for _, size := range []image.Point{{16, 16}, {520, 16}} {
+			z := NewRasterizer(size.X, size.Y)
+			z.MoveTo(2, -1e7)
+			z.LineTo(2, 1e7)
+			z.LineTo(float32(size.X-2), 1e7)
+			z.LineTo(float32(size.X-2), -1e7)
+			z.ClosePath()
+
+			dst := image.NewAlpha(z.Bounds())
+			z.Draw(dst, dst.Bounds(), image.Opaque, image.Point{})
+
+			if got := dst.AlphaAt(0, 8).A; got != 0x00 {
+				t.Errorf("size=%v: left margin got %#02x, want 0x00", size, got)
+			}
+			if got := dst.AlphaAt(size.X/2, 8).A; got != 0xff {
+				t.Errorf("size=%v: center got %#02x, want 0xff", size, got)
+			}
+			if got := dst.AlphaAt(size.X-1, 8).A; got != 0x00 {
+				t.Errorf("size=%v: right margin got %#02x, want 0x00", size, got)
+			}
+		}
+	})
+
+	t.Run("LargeXRangeFloating", func(t *testing.T) {
+		z := NewRasterizer(520, 16)
+		z.MoveTo(-1e8, 3)
+		z.LineTo(+1e8, 4)
+		z.LineTo(+1e8, 12)
+		z.LineTo(-1e8, 12)
+		z.ClosePath()
+
+		dst := image.NewAlpha(z.Bounds())
+		z.Draw(dst, dst.Bounds(), image.Opaque, image.Point{})
+
+		if err := checkCornersCenter(dst); err != nil {
+			t.Errorf("floating wide line: %v", err)
+		}
+	})
+
+	t.Run("NearHorizontalSteepSlope", func(t *testing.T) {
+		z := NewRasterizer(512, 16)
+		z.MoveTo(0, 3.999999)
+		z.LineTo(512, 4.000001)
+		z.LineTo(512, 12)
+		z.LineTo(0, 12)
+		z.ClosePath()
+
+		dst := image.NewAlpha(z.Bounds())
+		z.Draw(dst, dst.Bounds(), image.Opaque, image.Point{})
+	})
+
+	t.Run("NearHorizontalFarOffCanvasClip", func(t *testing.T) {
+		z := NewRasterizer(600, 600)
+		z.MoveTo(-100, 256.1)
+		z.LineTo(6e7, 257.1)
+		z.LineTo(6e7, 500)
+		z.LineTo(-100, 500)
+		z.ClosePath()
+
+		for i, v := range z.bufF32 {
+			if math.IsNaN(float64(v)) {
+				t.Fatalf("bufF32[%d] is NaN", i)
+			}
+		}
+
+		dst := image.NewAlpha(z.Bounds())
+		z.Draw(dst, dst.Bounds(), image.Opaque, image.Point{})
+
+		if got := dst.AlphaAt(300, 100).A; got != 0x00 {
+			t.Errorf("above polygon (300, 100): got %#02x, want 0x00", got)
+		}
+		if got := dst.AlphaAt(300, 400).A; got != 0xff {
+			t.Errorf("inside polygon (300, 400): got %#02x, want 0xff", got)
+		}
+	})
+
+	t.Run("NonFiniteCoordinates", func(t *testing.T) {
+		nan := float32(math.NaN())
+		posInf := float32(math.Inf(1))
+		negInf := float32(math.Inf(-1))
+		for _, size := range []image.Point{{16, 16}, {520, 16}} {
+			z := NewRasterizer(size.X, size.Y)
+			for _, pts := range [][4]float32{
+				{nan, 0, 1, 1},
+				{0, nan, 1, 1},
+				{0, 0, nan, 1},
+				{0, 0, 1, nan},
+				{negInf, 0, posInf, 1},
+				{0, negInf, 1, posInf},
+			} {
+				z.MoveTo(pts[0], pts[1])
+				z.LineTo(pts[2], pts[3])
+			}
+			dst := image.NewAlpha(z.Bounds())
+			z.Draw(dst, dst.Bounds(), image.Opaque, image.Point{})
+		}
+	})
+}
+
 func TestRasterize30Degrees(t *testing.T) {
 	z := NewRasterizer(8, 8)
 	z.MoveTo(4, 4)
