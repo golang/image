@@ -54,9 +54,26 @@ func (z *Rasterizer) fixedLineTo(bx, by float32) {
 	// segments would yield some change, in ideal math, but the computation
 	// further below, involving 1 / (by - ay), is unstable in fixed point math,
 	// so we treat the segment as if it was perfectly horizontal.
-	if by-ay <= 0.000001 {
+	// Also ignore non-finite coordinates and segments outside the vertical bounds.
+	if !(by-ay > 0.000001) || ax-ax != 0 || bx-bx != 0 || ay-ay != 0 || by-by != 0 {
 		return
 	}
+	widthF, heightF := float32(z.size.X), float32(z.size.Y)
+	if by <= 0 || ay >= heightF || z.size.X <= 0 || z.size.Y <= 0 {
+		return
+	}
+	if ay < 0 || by > heightF || ax < 0 || ax > widthF || bx < 0 || bx > widthF {
+		segs, n := clipLine(ax, ay, bx, by, widthF, heightF)
+		for i := 0; i < n; i++ {
+			s := &segs[i]
+			z.fixedLineToClipped(s[0], s[1], s[2], s[3], dir)
+		}
+		return
+	}
+	z.fixedLineToClipped(ax, ay, bx, by, dir)
+}
+
+func (z *Rasterizer) fixedLineToClipped(ax, ay, bx, by float32, dir int1ϕ) {
 	dxdy := (bx - ax) / (by - ay)
 
 	ayϕ := int1ϕ(ay * float32(fxOne))
@@ -69,10 +86,16 @@ func (z *Rasterizer) fixedLineTo(bx, by float32) {
 		yMax = int32(z.size.Y)
 	}
 	width := int32(z.size.X)
+	xLo, xHi := -fxOne, int1ϕ(width+1)<<ϕ
 
 	for ; y < yMax; y++ {
 		dy := min(int1ϕ(y+1)<<ϕ, byϕ) - max(int1ϕ(y)<<ϕ, ayϕ)
 		xNext := x + int1ϕ(float32(dy)*dxdy)
+		if xNext < xLo {
+			xNext = xLo
+		} else if xNext > xHi {
+			xNext = xHi
+		}
 		if y < 0 {
 			x = xNext
 			continue
