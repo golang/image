@@ -460,3 +460,36 @@ func testDecodeIntoGray(t *testing.T, fileName string, order Order, sf SubFormat
 
 	compareImages(t, got, want)
 }
+
+func TestDecodeGroup3FillBits(t *testing.T) {
+	const eol, row = "000000000001", "10011"
+	pack := func(bits string) []byte {
+		for len(bits)%8 != 0 {
+			bits += "0"
+		}
+		b := make([]byte, len(bits)/8)
+		for i := range b {
+			for j := 0; j < 8; j++ {
+				b[i] |= (bits[8*i+j] - '0') << (7 - j)
+			}
+		}
+		return b
+	}
+	decode := func(data []byte) ([]byte, error) {
+		return io.ReadAll(NewReader(bytes.NewReader(data), MSB, Group3, 8, 3, nil))
+	}
+	want, err := decode(pack(eol + row + eol + row + eol + row + strings.Repeat(eol, 6)))
+	if err != nil {
+		t.Fatalf("without fill bits: %v", err)
+	}
+	for _, fill := range []string{"0", "0000", "00000000", strings.Repeat("0", 20)} {
+		got, err := decode(pack(eol + row + fill + eol + row + fill + eol + row + fill + strings.Repeat(eol, 6)))
+		if err != nil {
+			t.Errorf("fill %q: %v", fill, err)
+			continue
+		}
+		if !bytes.Equal(got, want) {
+			t.Errorf("fill %q: got % x, want % x", fill, got, want)
+		}
+	}
+}
