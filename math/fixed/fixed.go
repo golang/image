@@ -159,12 +159,12 @@ func (p Point26_6) Sub(q Point26_6) Point26_6 {
 
 // Mul returns the vector p*k.
 func (p Point26_6) Mul(k Int26_6) Point26_6 {
-	return Point26_6{p.X * k / 64, p.Y * k / 64}
+	return Point26_6{Int26_6(int64(p.X) * int64(k) / 64), Int26_6(int64(p.Y) * int64(k) / 64)}
 }
 
 // Div returns the vector p/k.
 func (p Point26_6) Div(k Int26_6) Point26_6 {
-	return Point26_6{p.X * 64 / k, p.Y * 64 / k}
+	return Point26_6{Int26_6(int64(p.X) * 64 / int64(k)), Int26_6(int64(p.Y) * 64 / int64(k))}
 }
 
 // In returns whether p is in r.

@@ -437,3 +437,30 @@ func mulu32(u, v uint32) (lo, hi uint32) {
 	w1 += u0 * v1
 	return u * v, u1*v1 + w2 + w1>>s
 }
+
+func TestPoint26_6MulDiv(t *testing.T) {
+	testCases := []struct {
+		p, want Point26_6
+		k       Int26_6
+		div     bool
+	}{
+		{P(3, -4), P(6, -8), I(2), false},
+		{P(3, -4), P(6, -8), I(1) / 2, true},
+		{P(1000, 2000), P(1000000, 2000000), I(1000), false},
+		{P(-1000, 2000), P(-1000000, 2000000), I(1000), false},
+		{P(1000000, -2000000), P(1000, -2000), I(1000), true},
+		{P(600000, -600000), P(600000, -600000), I(1), true},
+		{P(1, 1), Point26_6{}, 0, false},
+	}
+	for _, tc := range testCases {
+		var got Point26_6
+		if tc.div {
+			got = tc.p.Div(tc.k)
+		} else {
+			got = tc.p.Mul(tc.k)
+		}
+		if got != tc.want {
+			t.Errorf("%v (div=%t) %v: got %v, want %v", tc.p, tc.div, tc.k, got, tc.want)
+		}
+	}
+}
