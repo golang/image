@@ -214,6 +214,7 @@ func (d *decoder) parseIFD(p []byte) (int, error) {
 		tImageLength,
 		tImageWidth,
 		tFillOrder,
+		tPlanarConfiguration,
 		tT4Options,
 		tT6Options:
 		val, err := d.ifdUint(p, smallEntryMaxCount)
@@ -673,6 +674,9 @@ func newDecoder(r io.Reader) (*decoder, error) {
 			return nil, UnsupportedError("extra samples")
 		}
 	}
+	if len(d.features[tBitsPerSample]) > 1 && d.firstVal(tPlanarConfiguration) == 2 {
+		return nil, UnsupportedError("planar configuration")
+	}
 
 	return d, nil
 }
@@ -855,6 +859,9 @@ func Decode(r io.Reader) (img image.Image, err error) {
 					d.buf, err = safeReadAt(d.r, uint64(n), offset)
 				}
 			case cG3:
+				if d.firstVal(tT4Options)&1 != 0 {
+					return nil, UnsupportedError("CCITT Group 3 2-D encoding")
+				}
 				inv := d.firstVal(tPhotometricInterpretation) == pWhiteIsZero
 				order := ccittFillOrder(d.firstVal(tFillOrder))
 				r := ccitt.NewReader(io.NewSectionReader(d.r, offset, n), order, ccitt.Group3, blkW, blkH, &ccitt.Options{Invert: inv, Align: false})

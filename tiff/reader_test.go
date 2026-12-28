@@ -849,3 +849,60 @@ func TestTiledPadding(t *testing.T) {
 		})
 	}
 }
+
+func TestDecodePlanarConfiguration(t *testing.T) {
+	tests := []struct {
+		name    string
+		bits    []uint16
+		photo   uint16
+		planar  uint16
+		wantErr bool
+	}{
+		{"rgb-chunky", []uint16{8, 8, 8}, pRGB, 1, false},
+		{"rgb-default", []uint16{8, 8, 8}, pRGB, 0, false},
+		{"rgb-planar", []uint16{8, 8, 8}, pRGB, 2, true},
+		{"gray-planar", []uint16{8}, pBlackIsZero, 2, false},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			b := append(newTIFF(binary.BigEndian), make([]byte, 4)...)
+			entries := map[uint16]interface{}{
+				tImageWidth:                uint16(1),
+				tImageLength:               uint16(1),
+				tBitsPerSample:             tc.bits,
+				tCompression:               uint16(cNone),
+				tPhotometricInterpretation: uint16(tc.photo),
+				tStripOffsets:              uint32(8),
+				tRowsPerStrip:              uint16(1),
+				tStripByteCounts:           uint32(len(tc.bits)),
+			}
+			if tc.planar != 0 {
+				entries[tPlanarConfiguration] = tc.planar
+			}
+			b = appendIFD(b, binary.BigEndian, entries)
+			_, err := Decode(bytes.NewReader(b))
+			if _, ok := err.(UnsupportedError); ok != tc.wantErr || (err != nil) != tc.wantErr {
+				t.Errorf("got error %v, want unsupported error: %t", err, tc.wantErr)
+			}
+		})
+	}
+}
+
+func TestDecodeCCITTGroup3TwoDimensional(t *testing.T) {
+	b := append(newTIFF(binary.BigEndian), 0x00, 0x18, 0x00, 0x00)
+	b = appendIFD(b, binary.BigEndian, map[uint16]interface{}{
+		tImageWidth:                uint16(8),
+		tImageLength:               uint16(1),
+		tBitsPerSample:             uint16(1),
+		tCompression:               uint16(cG3),
+		tPhotometricInterpretation: uint16(pWhiteIsZero),
+		tStripOffsets:              uint32(8),
+		tRowsPerStrip:              uint16(1),
+		tStripByteCounts:           uint32(4),
+		tT4Options:                 uint32(1),
+	})
+	_, err := Decode(bytes.NewReader(b))
+	if _, ok := err.(UnsupportedError); !ok {
+		t.Errorf("got error %v, want an UnsupportedError", err)
+	}
+}

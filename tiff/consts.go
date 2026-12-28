@@ -57,9 +57,10 @@ const (
 	tTileOffsets    = 324
 	tTileByteCounts = 325
 
-	tXResolution    = 282
-	tYResolution    = 283
-	tResolutionUnit = 296
+	tXResolution         = 282
+	tYResolution         = 283
+	tPlanarConfiguration = 284
+	tResolutionUnit      = 296
 
 	tPredictor    = 317
 	tColorMap     = 320
