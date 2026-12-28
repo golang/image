@@ -258,6 +258,8 @@ func decodeEOL(b *bitReader) error {
 			}
 		} else if bit&1 != 0 {
 			return nil
+		} else if nBitsRead < 64 {
+			continue
 		}
 
 		// Unread the bits we've read, then return errMissingEOL.
