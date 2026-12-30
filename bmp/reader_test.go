@@ -207,6 +207,38 @@ func TestDecodeConstructed(t *testing.T) {
 		}.Bytes(),
 		wantErr: errInvalidPaletteIndex,
 	}, {
+		name: "paletted without pixel data",
+		b: bmpBuilder{
+			width:        1,
+			height:       1,
+			planes:       1,
+			bitsPerPixel: 8,
+			colorsUsed:   2,
+			colorTable: []colorTableEntry{
+				{0, 0, 0},
+				{0xff, 0xff, 0xff},
+			},
+		}.Bytes(),
+		wantErr: io.ErrUnexpectedEOF,
+	}, {
+		name: "rgb without pixel data",
+		b: bmpBuilder{
+			width:        1,
+			height:       1,
+			planes:       1,
+			bitsPerPixel: 24,
+		}.Bytes(),
+		wantErr: io.ErrUnexpectedEOF,
+	}, {
+		name: "rgba without pixel data",
+		b: bmpBuilder{
+			width:        1,
+			height:       1,
+			planes:       1,
+			bitsPerPixel: 32,
+		}.Bytes(),
+		wantErr: io.ErrUnexpectedEOF,
+	}, {
 		name: "0x1",
 		b: bmpBuilder{
 			width:        1,
@@ -302,11 +334,11 @@ func TestTruncatedColorTable(t *testing.T) {
 
 		for _, cut := range []int{2, 4} { // partial table, then no table at all
 			b := full[:len(full)-cut]
-			if _, err := Decode(bytes.NewReader(b)); err == nil {
-				t.Errorf("bpp=%d cut=%d: Decode succeeded, want error", bpp, cut)
+			if _, err := Decode(bytes.NewReader(b)); err != io.ErrUnexpectedEOF {
+				t.Errorf("bpp=%d cut=%d: Decode error %v; want %v", bpp, cut, err, io.ErrUnexpectedEOF)
 			}
-			if _, err := DecodeConfig(bytes.NewReader(b)); err == nil {
-				t.Errorf("bpp=%d cut=%d: DecodeConfig succeeded, want error", bpp, cut)
+			if _, err := DecodeConfig(bytes.NewReader(b)); err != io.ErrUnexpectedEOF {
+				t.Errorf("bpp=%d cut=%d: DecodeConfig error %v; want %v", bpp, cut, err, io.ErrUnexpectedEOF)
 			}
 		}
 	}

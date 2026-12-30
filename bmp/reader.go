@@ -30,6 +30,14 @@ func readUint32(b []byte) uint32 {
 	return uint32(b[0]) | uint32(b[1])<<8 | uint32(b[2])<<16 | uint32(b[3])<<24
 }
 
+func readFull(r io.Reader, b []byte) error {
+	_, err := io.ReadFull(r, b)
+	if err == io.EOF {
+		err = io.ErrUnexpectedEOF
+	}
+	return err
+}
+
 // decodePaletted reads a 1, 2, 4 or 8 bit-per-pixel BMP image from r.
 // If topDown is false, the image rows will be read bottom-up.
 func decodePaletted(r io.Reader, c image.Config, topDown bool, bpp int) (image.Image, error) {
@@ -50,7 +58,7 @@ func decodePaletted(r io.Reader, c image.Config, topDown bool, bpp int) (image.I
 
 	for y := y0; y != y1; y += yDelta {
 		p := paletted.Pix[y*paletted.Stride : y*paletted.Stride+c.Width]
-		if _, err := io.ReadFull(r, b); err != nil {
+		if err := readFull(r, b); err != nil {
 			return nil, err
 		}
 		byteIndex, bitIndex, mask := 0, 8, byte((1<<bpp)-1)
@@ -84,7 +92,7 @@ func decodeRGB(r io.Reader, c image.Config, topDown bool) (image.Image, error) {
 		y0, y1, yDelta = 0, c.Height, +1
 	}
 	for y := y0; y != y1; y += yDelta {
-		if _, err := io.ReadFull(r, b); err != nil {
+		if err := readFull(r, b); err != nil {
 			return nil, err
 		}
 		p := rgba.Pix[y*rgba.Stride : y*rgba.Stride+c.Width*4]
@@ -112,7 +120,7 @@ func decodeNRGBA(r io.Reader, c image.Config, topDown, allowAlpha bool) (image.I
 	}
 	for y := y0; y != y1; y += yDelta {
 		p := rgba.Pix[y*rgba.Stride : y*rgba.Stride+c.Width*4]
-		if _, err := io.ReadFull(r, p); err != nil {
+		if err := readFull(r, p); err != nil {
 			return nil, err
 		}
 		for i := 0; i < len(p); i += 4 {
@@ -228,7 +236,7 @@ func decodeConfig(r io.Reader) (config image.Config, bitsPerPixel int, topDown b
 		if offset != fileHeaderLen+infoLen+colorUsed*4 {
 			return image.Config{}, 0, false, false, ErrUnsupported
 		}
-		_, err = io.ReadFull(r, b[:colorUsed*4])
+		err = readFull(r, b[:colorUsed*4])
 		if err != nil {
 			return image.Config{}, 0, false, false, err
 		}
@@ -249,7 +257,7 @@ func decodeConfig(r io.Reader) (config image.Config, bitsPerPixel int, topDown b
 			return image.Config{}, 0, false, false, ErrUnsupported
 		}
 		if colorUsed > 0 {
-			if _, err := io.ReadFull(r, b[:colorUsed*4]); err != nil {
+			if err := readFull(r, b[:colorUsed*4]); err != nil {
 				return image.Config{}, 0, false, false, err
 			}
 		}
