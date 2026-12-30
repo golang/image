@@ -311,6 +311,34 @@ func TestDecodePartitionTooLarge(t *testing.T) {
 	}
 }
 
+func TestDecodeTruncatedVP8(t *testing.T) {
+	data, err := os.ReadFile("../testdata/blue-purple-pink.lossy.webp")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, test := range []struct {
+		n      int
+		config bool
+	}{
+		{20, true},
+		{23, true},
+		{30, false},
+		{407, false},
+	} {
+		_, err := Decode(bytes.NewReader(data[:test.n]))
+		if err != io.ErrUnexpectedEOF {
+			t.Errorf("n=%d: Decode: got %v, want %v", test.n, err, io.ErrUnexpectedEOF)
+		}
+		if !test.config {
+			continue
+		}
+		_, err = DecodeConfig(bytes.NewReader(data[:test.n]))
+		if err != io.ErrUnexpectedEOF {
+			t.Errorf("n=%d: DecodeConfig: got %v, want %v", test.n, err, io.ErrUnexpectedEOF)
+		}
+	}
+}
+
 func TestDuplicateVP8X(t *testing.T) {
 	data := []byte{'R', 'I', 'F', 'F', 49, 0, 0, 0, 'W', 'E', 'B', 'P', 'V', 'P', '8', 'X', 10, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 'V', 'P', '8', 'X', 10, 0, 0, 0, 0x10, 0, 0, 0, 0, 0, 0, 0, 0, 0}
 	_, err := Decode(bytes.NewReader(data))

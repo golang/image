@@ -28,6 +28,9 @@ func (r *limitReader) ReadFull(p []byte) error {
 	}
 	n, err := io.ReadFull(r.r, p)
 	r.n -= n
+	if err == io.EOF {
+		err = io.ErrUnexpectedEOF
+	}
 	return err
 }
 
