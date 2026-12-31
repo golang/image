@@ -62,6 +62,102 @@ func clamp(i, width int32) uint {
 	return uint(width)
 }
 
+// clipLine clips a downward line segment (ay < by) with finite coordinates to
+// [0, width] x [0, height]. Portions of the segment with x < 0 or x > width are
+// projected onto vertical segments at x = 0 or x = width respectively, which
+// preserves exact scanline winding/coverage while keeping all coordinates in
+// [0, width] x [0, height]. Every returned segment satisfies s[3]-s[1] > 1e-6
+// in float32.
+func clipLine(ax, ay, bx, by, width, height float32) (segs [3][4]float32, n int) {
+	const minDY = 0.000001
+	ax64, ay64 := float64(ax), float64(ay)
+	bx64, by64 := float64(bx), float64(by)
+	w64, h64 := float64(width), float64(height)
+
+	dxdy := (bx64 - ax64) / (by64 - ay64)
+	if ay64 < 0 {
+		ax64 += (0 - ay64) * dxdy
+		ay64 = 0
+	}
+	if by64 > h64 {
+		bx64 += (h64 - by64) * dxdy
+		by64 = h64
+	}
+	fay, fby := float32(ay64), float32(by64)
+	if !(fby-fay > minDY) {
+		return segs, 0
+	}
+
+	if ax64 <= 0 && bx64 <= 0 {
+		segs[0] = [4]float32{0, fay, 0, fby}
+		return segs, 1
+	}
+	if ax64 >= w64 && bx64 >= w64 {
+		segs[0] = [4]float32{width, fay, width, fby}
+		return segs, 1
+	}
+	if 0 <= ax64 && ax64 <= w64 && 0 <= bx64 && bx64 <= w64 {
+		segs[0] = [4]float32{float32(ax64), fay, float32(bx64), fby}
+		return segs, 1
+	}
+
+	dydx := (by64 - ay64) / (bx64 - ax64)
+	yAt0 := ay64 + (0-ax64)*dydx
+	yAtW := ay64 + (w64-ax64)*dydx
+
+	var (
+		clipStart, clipEnd bool
+		edgeX0, edgeX1     float32
+		yEnter64, yExit64  float64
+	)
+	if ax64 < bx64 {
+		clipStart, edgeX0, yEnter64 = ax64 < 0, 0, yAt0
+		clipEnd, edgeX1, yExit64 = bx64 > w64, width, yAtW
+	} else {
+		clipStart, edgeX0, yEnter64 = ax64 > w64, width, yAtW
+		clipEnd, edgeX1, yExit64 = bx64 < 0, 0, yAt0
+	}
+
+	fy0 := fay
+	mx0 := float32(ax64)
+	if clipStart {
+		mx0 = edgeX0
+		cy0 := float32(min(max(yEnter64, ay64), by64))
+		if !(fby-cy0 > minDY) {
+			cy0 = fby
+		}
+		if cy0-fay > minDY {
+			segs[n] = [4]float32{edgeX0, fay, edgeX0, cy0}
+			n++
+			fy0 = cy0
+		}
+	}
+
+	fy1 := fby
+	mx1 := float32(bx64)
+	if clipEnd {
+		mx1 = edgeX1
+		cy1 := float32(min(max(yExit64, float64(fy0)), by64))
+		if !(fby-cy1 > minDY) {
+			cy1 = fby
+		}
+		fy1 = cy1
+	}
+
+	if fy1-fy0 > minDY {
+		segs[n] = [4]float32{mx0, fy0, mx1, fy1}
+		n++
+		if clipEnd && fby-fy1 > minDY {
+			segs[n] = [4]float32{edgeX1, fy1, edgeX1, fby}
+			n++
+		}
+	} else if clipEnd && fby-fy0 > minDY {
+		segs[n] = [4]float32{edgeX1, fy0, edgeX1, fby}
+		n++
+	}
+	return segs, n
+}
+
 // NewRasterizer returns a new Rasterizer whose rendered mask image is bounded
 // by the given width and height.
 func NewRasterizer(w, h int) *Rasterizer {
